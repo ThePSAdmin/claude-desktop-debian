@@ -822,7 +822,7 @@ patch_tray_menu_handler() {
 	echo "  Found tray function: $tray_func"
 
 	tray_var=$(grep -oP \
-		"\}\);let \K\w+(?==null;(?:async )?function ${tray_func})" \
+		"\}\);let \K[\w\$]+(?==null;(?:async )?function ${tray_func})" \
 		"$index_js")
 	if [[ -z $tray_var ]]; then
 		echo 'Failed to extract tray variable name' >&2
@@ -835,7 +835,7 @@ patch_tray_menu_handler() {
 		"$index_js"
 
 	first_const=$(grep -oP \
-		"async function ${tray_func}\(\)\{.*?const \K\w+(?==)" \
+		"async function ${tray_func}\(\)\{.*?const \K[\w\$]+(?==)" \
 		"$index_js" | head -1)
 	if [[ -z $first_const ]]; then
 		echo 'Failed to extract first const in function' >&2

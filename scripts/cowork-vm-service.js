@@ -1070,11 +1070,18 @@ class BwrapBackend extends LocalBackend {
         }
 
         // Preserve DNS resolution: /etc/resolv.conf is often a symlink
-        // to /run/systemd/resolve/stub-resolv.conf which --tmpfs /run
-        // wipes out. Bind-mount the resolved target back in.
+        // whose target lives outside the already-mounted directories.
+        // Common cases:
+        //   - systemd: /run/systemd/resolve/stub-resolv.conf (--tmpfs /run wipes it)
+        //   - WSL2:    /mnt/wsl/resolv.conf (not mounted at all)
+        // Bind-mount the resolved target directory back in so DNS works.
         try {
             const resolvedConf = fs.realpathSync('/etc/resolv.conf');
-            if (resolvedConf.startsWith('/run/')) {
+            const mountedRoots = ['/usr', '/etc', '/dev', '/proc'];
+            const alreadyCovered = mountedRoots.some(
+                root => resolvedConf === root || resolvedConf.startsWith(root + '/')
+            );
+            if (!alreadyCovered) {
                 const resolvedDir = path.dirname(resolvedConf);
                 defaultBwrapArgs.push('--ro-bind', resolvedDir, resolvedDir);
             }

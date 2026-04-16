@@ -654,6 +654,120 @@ assert(warnings[1].includes('/outside/home'), 'warns about rw outside home');
 	[[ "$output" == *"/usr"* ]]
 }
 
+# =============================================================================
+# DNS resolution inside bwrap sandbox (resolv.conf symlink handling)
+# =============================================================================
+
+@test "DNS: resolv.conf target outside mounted roots is detected as uncovered" {
+	run node -e "${NODE_PREAMBLE}
+// Replicate the logic from BwrapBackend.spawn()
+const mountedRoots = ['/usr', '/etc', '/dev', '/proc'];
+function isCovered(p) {
+    return mountedRoots.some(r => p === r || p.startsWith(r + '/'));
+}
+
+// Standard systemd: /run/systemd/resolve/stub-resolv.conf
+assert(!isCovered('/run/systemd/resolve/stub-resolv.conf'), '/run should be uncovered');
+// WSL2: /mnt/wsl/resolv.conf
+assert(!isCovered('/mnt/wsl/resolv.conf'), '/mnt/wsl should be uncovered');
+// Some distros: /var/run/...
+assert(!isCovered('/var/run/resolv.conf'), '/var/run should be uncovered');
+// Direct file (no symlink) — already inside /etc
+assert(isCovered('/etc/resolv.conf'), '/etc/resolv.conf should be covered');
+// Nested /etc path
+assert(isCovered('/etc/resolver/resolv.conf'), 'nested /etc should be covered');
+"
+	[[ "$status" -eq 0 ]]
+}
+
+@test "DNS: bwrap sandbox can read resolv.conf with target bind-mounted" {
+	# Skip if bwrap is not available
+	command -v bwrap &>/dev/null || skip "bwrap not installed"
+	bwrap --ro-bind / / true &>/dev/null || skip "bwrap not functional"
+
+	local resolved
+	resolved=$(readlink -f /etc/resolv.conf)
+	local resolved_dir
+	resolved_dir=$(dirname "$resolved")
+
+	# Build bwrap args matching cowork-vm-service defaults
+	local -a bwrap_args=(
+		--tmpfs /
+		--ro-bind /usr /usr
+		--ro-bind /etc /etc
+		--dev /dev
+		--proc /proc
+		--tmpfs /tmp
+		--tmpfs /run
+	)
+
+	# Handle merged-usr symlinks
+	for dir in /bin /lib /lib64 /sbin; do
+		if [[ -L "$dir" ]]; then
+			bwrap_args+=(--symlink "$(readlink "$dir")" "$dir")
+		elif [[ -d "$dir" ]]; then
+			bwrap_args+=(--ro-bind "$dir" "$dir")
+		fi
+	done
+
+	# Add the resolv.conf target bind if needed (the fix under test)
+	local -a mounted_roots=(/usr /etc /dev /proc)
+	local covered=false
+	for root in "${mounted_roots[@]}"; do
+		if [[ "$resolved" == "$root" || "$resolved" == "$root"/* ]]; then
+			covered=true
+			break
+		fi
+	done
+	if [[ "$covered" == false ]]; then
+		bwrap_args+=(--ro-bind "$resolved_dir" "$resolved_dir")
+	fi
+
+	# Verify DNS file is readable inside sandbox
+	run bwrap "${bwrap_args[@]}" \
+		--unshare-pid --die-with-parent --new-session \
+		-- /usr/bin/cat /etc/resolv.conf
+	[[ "$status" -eq 0 ]]
+	[[ "$output" == *"nameserver"* ]]
+}
+
+@test "DNS: bwrap sandbox FAILS to read resolv.conf without fix (when symlinked outside)" {
+	# Skip if bwrap is not available
+	command -v bwrap &>/dev/null || skip "bwrap not installed"
+	bwrap --ro-bind / / true &>/dev/null || skip "bwrap not functional"
+
+	local resolved
+	resolved=$(readlink -f /etc/resolv.conf)
+
+	# Skip if resolv.conf is directly under /etc (no symlink issue)
+	[[ "$resolved" != /etc/* ]] || skip "resolv.conf is not symlinked outside /etc"
+
+	# Build bwrap args WITHOUT the fix (no target bind)
+	local -a bwrap_args=(
+		--tmpfs /
+		--ro-bind /usr /usr
+		--ro-bind /etc /etc
+		--dev /dev
+		--proc /proc
+		--tmpfs /tmp
+		--tmpfs /run
+	)
+
+	for dir in /bin /lib /lib64 /sbin; do
+		if [[ -L "$dir" ]]; then
+			bwrap_args+=(--symlink "$(readlink "$dir")" "$dir")
+		elif [[ -d "$dir" ]]; then
+			bwrap_args+=(--ro-bind "$dir" "$dir")
+		fi
+	done
+
+	# Should fail — symlink target is inaccessible
+	run bwrap "${bwrap_args[@]}" \
+		--unshare-pid --die-with-parent --new-session \
+		-- /usr/bin/cat /etc/resolv.conf
+	[[ "$status" -ne 0 ]]
+}
+
 @test "doctor: no output when no custom mounts configured" {
 	mkdir -p "${TEST_TMP}/.config/Claude"
 	local config_file="${TEST_TMP}/.config/Claude/claude_desktop_linux_config.json"
